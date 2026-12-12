@@ -1,0 +1,214 @@
+# Pipeline de seguridad de la aplicación y de la cadena de suministro:
+#   secretos (gitleaks) · SAST (Semgrep) · SCA (OWASP Dependency-Check y Trivy) · configuración (Trivy)
+#   · imagen de contenedor (Trivy) · SBOM (CycloneDX) · DAST (OWASP ZAP contra el contrato OpenAPI).
+#
+# Principios que sigue (ver docs/decisiones.md):
+#   - Toda acción se fija por SHA y toda imagen por digest: una etiqueta se puede mover, un hash no.
+#   - Permisos mínimos del GITHUB_TOKEN; cada job pide solo lo que necesita.
+#   - Un hallazgo HIGH/CRITICAL corregible rompe el build. Ignorar algo exige dejar el motivo por escrito.
+#   - Se ejecuta también cada semana: aparecen CVE nuevas en dependencias que ya estaban publicadas.
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 11 * * 1" # lunes 06:00 hora de Colombia
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SEMGREP_IMAGE: semgrep/semgrep:1.180.0@sha256:dffc9caeecc924370d30f9187b6edf10949600d3ef5f69ef5c359074d8fc7d2d
+  TRIVY_IMAGE: aquasec/trivy:0.75.0@sha256:9db099105405c648166e6b94155eb32f8da12673cf1f455207f7385cc9a77283
+  DEPCHECK_IMAGE: owasp/dependency-check:13.0.0@sha256:0e8f69ad5b00d62000937f4e57189812343f6903d9c83ee712012d51542a020a
+  ZAP_IMAGE: zaproxy/zap-stable:2.16.1@sha256:7840969c7c9fead565bf9734b12f49f6886db90b1d35b1f74d79710bbd081dab
+  APP_IMAGE: secure-pipeline-template:ci
+
+jobs:
+  secrets:
+    name: Secretos (gitleaks, historial completo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # subir el SARIF a la pestaña Security (gratis en repos públicos)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --config p/default --config p/python --config p/secrets --config p/dockerfile \
+              --error --metrics=off --sarif --output semgrep.sarif
+      - name: Publicar en Code Scanning
+        if: always() && hashFiles('semgrep.sarif') != ''
+        # En un repo privado sin GitHub Advanced Security la subida falla: el SARIF queda igual como artefacto.
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+      - name: Reporte
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: semgrep
+          path: semgrep.sarif
+          if-no-files-found: ignore
+          retention-days: 14
+
+  sca-dependency-check:
+    name: SCA (OWASP Dependency-Check)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120 # la primera descarga de la NVD, sin caché, puede pasar de una hora
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # La base de la NVD se restaura y se guarda por separado: así se conserva también cuando el
+      # análisis encuentra CVE (con actions/cache, un análisis fallido no la guarda).
+      - name: Restaurar base de la NVD
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dependency-check
+          key: nvd-${{ github.run_id }}
+          restore-keys: nvd-
+      - name: Dependency-Check
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        # Sin clave de la NVD la descarga tarda horas: se avisa en lugar de dar un falso "todo bien".
+        run: |
+          if [ -z "$NVD_API_KEY" ]; then
+            echo "::warning title=Dependency-Check omitido::Configura el secreto NVD_API_KEY (https://nvd.nist.gov/developers/request-an-api-key). Trivy sigue cubriendo las dependencias."
+            exit 0
+          fi
+          mkdir -p ~/.dependency-check reports && chmod -R a+rwX ~/.dependency-check reports
+          docker run --rm \
+            -e NVD_API_KEY \
+            -v "$PWD:/src:ro" \
+            -v "$HOME/.dependency-check:/usr/share/dependency-check/data" \
+            -v "$PWD/reports:/report" \
+            "$DEPCHECK_IMAGE" \
+            --scan /src --project secure-pipeline-template --enableExperimental \
+            --nvdApiKey "$NVD_API_KEY" \
+            --suppression /src/dependency-check/suppressions.xml \
+            --failOnCVSS 7 --format HTML --format SARIF --out /report
+      - name: Guardar base de la NVD
+        if: success() || failure()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dependency-check
+          key: nvd-${{ github.run_id }}
+      - name: Reporte
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-check
+          path: reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  trivy-fs:
+    name: Dependencias, configuración y secretos (Trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Se usa la imagen fijada por digest y no la acción: en marzo de 2026 se comprometieron
+      # etiquetas de la acción de Trivy. Un digest no se puede reapuntar.
+      - name: Trivy fs
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --ignore-unfixed \
+              --exit-code 1 .
+
+  container:
+    name: Imagen de contenedor (build + Trivy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construir
+        run: docker build -t "$APP_IMAGE" app
+      - name: Trivy image
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" \
+            image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$APP_IMAGE"
+
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom.cdx.json
+          artifact-name: sbom.cdx.json
+
+  dast:
+    name: DAST (OWASP ZAP sobre el contrato OpenAPI)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Construir y arrancar la app
+        run: |
+          docker build -t "$APP_IMAGE" app
+          docker run -d --name app -p 8000:8000 "$APP_IMAGE"
+          for _ in $(seq 1 30); do
+            curl -sf http://localhost:8000/health >/dev/null && exit 0
+            sleep 2
+          done
+          echo "La app no arrancó" >&2; docker logs app; exit 1
+      # ZAP recorre cada operación del contrato. Sin -I, cualquier aviso nuevo hace fallar el job:
+      # las excepciones viven en .zap/rules.tsv, cada una con su motivo.
+      - name: ZAP API scan
+        run: |
+          mkdir -p zap && cp .zap/rules.tsv zap/ && chmod -R a+rwX zap
+          docker run --rm --network host -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-api-scan.py -t http://localhost:8000/openapi.json -f openapi \
+              -c /zap/wrk/rules.tsv -r report.html -J report.json
+      - name: Reporte
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap
+          path: zap/report.*
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Registros si algo falla
+        if: failure()
+        run: docker logs app || true

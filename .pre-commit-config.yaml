@@ -1,0 +1,33 @@
+# Ganchos locales: frenan secretos y errores antes de que lleguen al repositorio.
+# Instalar una vez: `pipx install pre-commit && pre-commit install`
+# Revisar todo: `pre-commit run --all-files`
+# Las versiones se fijan por SHA del commit (cadena de suministro); el comentario indica la etiqueta.
+default_install_hook_types: [pre-commit]
+fail_fast: false
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.md$
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # v8.30.1
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 44b5042edab9382aba712eed4f9c7bab7a3d6a3e # v0.17.0
+    hooks:
+      - id: ruff-check
+      - id: ruff-format

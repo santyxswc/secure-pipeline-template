@@ -1,0 +1,5 @@
+# Ajustes de reglas de ZAP para zap-api-scan.
+# Formato: id<TAB>WARN|IGNORE|FAIL<TAB>(motivo). Las reglas que no aparecen quedan en WARN y, como el job
+# corre sin -I, cualquier aviso nuevo hace fallar el escaneo. Ignorar una regla exige dejar el motivo.
+10116	IGNORE	(La imagen de ZAP va fijada por digest a propósito, como las demás; se actualiza a mano)
+100000	IGNORE	(Respuestas 4xx esperadas: ZAP envía entradas inválidas y la API las rechaza con 404/422)

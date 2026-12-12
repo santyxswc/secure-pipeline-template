@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Supresiones de falsos positivos de OWASP Dependency-Check.
+  Regla: cada supresión explica por qué no aplica y lleva fecha de vencimiento (until) para revisarla.
+  Ejemplo:
+  <suppress until="2027-06-30Z">
+    <notes>La CPE genérica asocia esta CVE a otra librería con el mismo nombre. Revisado AAAA-MM-DD.</notes>
+    <packageUrl regex="true">^pkg:pypi/ejemplo@.*$</packageUrl>
+    <cve>CVE-0000-00000</cve>
+  </suppress>
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+</suppressions>

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+reports/
+zap/
+*.sarif
+sbom.cdx.json
+.env
