@@ -36,3 +36,13 @@ Ignorar un hallazgo exige escribir el motivo:
 ## 6. Cobertura del DAST
 
 El job de DAST usa `zap-api-scan.py` contra el contrato OpenAPI, así recorre cada operación declarada y no solo lo que encuentra un spider. Corre sin autenticación: cubre la superficie pública (encabezados, manejo de errores, fugas de información). Para cubrir rutas autenticadas, se añade un script de contexto o un token de prueba vía `-z` (ver la documentación de ZAP).
+
+## 7. Imagen de contenedor mínima
+
+La primera ejecución del pipeline rompió el build: la imagen base oficial, aun en su digest más reciente, traía 9 CVE HIGH del sistema con parche ya publicado por Debian y 5 en librerías vendorizadas dentro de pip. Por eso el Dockerfile:
+
+- construye en dos etapas e instala las dependencias en un entorno virtual que se copia a la imagen final;
+- aplica los parches de seguridad del sistema con `apt-get upgrade` en la imagen final;
+- elimina pip y `ensurepip` de la imagen final, porque la app no los usa en ejecución.
+
+Es el pipeline haciendo su trabajo: un escáner que nunca falla no protege nada.

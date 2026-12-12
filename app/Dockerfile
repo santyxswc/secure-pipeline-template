@@ -1,16 +1,33 @@
 # Imagen base fijada por digest: Dependabot la actualiza y Trivy la escanea en cada cambio.
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+ARG BASE=python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+# --- Etapa de construcción: instala las dependencias en un entorno virtual aislado.
+FROM ${BASE} AS build
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+COPY requirements.txt /tmp/requirements.txt
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-compile -r /tmp/requirements.txt \
+    && /opt/venv/bin/pip uninstall -y pip
+
+# --- Imagen final: sólo el intérprete, el entorno virtual y la app.
+FROM ${BASE}
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PATH=/opt/venv/bin:$PATH
+
+# Parches de seguridad del sistema publicados después de la imagen base, y sin pip
+# en ejecución: la app no lo necesita y trae librerías vendorizadas con CVE propias.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.13/ensurepip
+
+COPY --from=build /opt/venv /opt/venv
 
 WORKDIR /app
-
-COPY requirements.txt .
-RUN pip install --no-compile -r requirements.txt
-
 COPY main.py .
 
 # Usuario sin privilegios.
